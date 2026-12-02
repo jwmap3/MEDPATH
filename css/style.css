@@ -599,3 +599,94 @@ button{ font-family:inherit; -webkit-tap-highlight-color:transparent; }
 }
 .er-generate:active{ transform:scale(0.98); box-shadow:var(--shadow-press); }
 @media (max-width:380px){ .er-grid{ grid-template-columns:1fr; } }
+
+/* ===== Polish pass (v20): floating logo, calmer surfaces, consistent spacing =====
+   Declared last on purpose so it refines earlier rules without rewriting them. */
+body{
+  background:
+    radial-gradient(1100px 520px at 12% -8%, var(--sakura-pale) 0%, transparent 60%),
+    radial-gradient(900px 500px at 105% 105%, #e9eee2 0%, transparent 55%),
+    var(--washi);
+  background-attachment: fixed;
+  line-height: 1.5;
+}
+
+/* Header: no bar, no border, no blur — just the logo floating on the page */
+.app-header{
+  background: transparent;
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  border-bottom: none;
+  padding: 26px 18px 2px;
+}
+.brand{ gap:8px; }
+.brand-logo{ width:76px; height:76px; filter: drop-shadow(0 10px 18px rgba(58,50,44,0.16)); transition: transform .4s var(--ease-spring); }
+.brand:hover .brand-logo{ transform: translateY(-2px) scale(1.04); }
+.brand-name{ font-size:0.82rem; font-weight:600; letter-spacing:0.34em; padding-left:0.34em; color:var(--sumi-soft); text-transform:uppercase; }
+.header-status{ top:16px; right:18px; font-size:0.6rem; opacity:0.7; }
+
+/* Layout: one calm centered column with generous, even rhythm */
+.app-main{ max-width:560px; padding: 22px 20px 56px; }
+.screen{ gap:20px; }
+.screen-home{ padding-top: 2vh; gap:28px; }
+.step-title{ font-size:1.5rem; font-weight:700; letter-spacing:-0.02em; margin:2px 0 0; }
+.protocol-context{ line-height:1.55; }
+
+/* Back button: quiet, floating */
+.back-btn{
+  width:38px; height:38px; margin-bottom:4px; border:none; border-radius:50%;
+  background: rgba(255,255,255,0.85); color: var(--sumi-soft);
+  box-shadow: var(--shadow-press), var(--inset-hi);
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+.back-btn:active{ background:#fff; }
+
+/* Home */
+.big-cta{
+  max-width:none; padding:26px 20px; border-radius: var(--radius-lg);
+  box-shadow: 0 18px 36px -14px rgba(229,154,174,0.65), var(--shadow), var(--inset-hi);
+}
+.cta-label{ font-size:1.12rem; letter-spacing:0.02em; }
+.tile-grid{ gap:14px; }
+.tile{ padding:22px 10px 18px; gap:12px; border-radius: var(--radius-lg); }
+.tile-icon{ width:52px; height:52px; border-radius:17px; box-shadow: 0 8px 16px -6px rgba(58,50,44,0.28), inset 0 1px 0 rgba(255,255,255,0.35); }
+.tile-icon svg{ width:26px; height:26px; }
+.tile-label{ font-size:0.86rem; letter-spacing:0.005em; }
+.tile-wide{ padding:18px 20px; gap:16px; justify-content:center; }
+.meta-note{ margin-top:4px; font-size:0.72rem; letter-spacing:0.02em; }
+@media (hover:hover){
+  .tile, .big-cta, .cc-box, .cc-item, .branch-item, .event-btn{ cursor:pointer; }
+  .tile:hover{ transform: translateY(-3px); box-shadow: var(--shadow-lg), var(--inset-hi); }
+  .big-cta:hover{ transform: translateY(-2px); }
+  .cc-box:hover, .cc-item:hover, .branch-item:hover{ transform: translateY(-1px); box-shadow: var(--shadow-lg); }
+}
+
+/* Tool Sizing: weight input and lb/kg toggle sit on one row */
+.weight-toggle-row{ display:flex; align-items:center; gap:10px; }
+.weight-toggle-row .text-input{ flex:1; min-width:0; }
+.sizing-weight-card{ padding:18px; gap:10px; }
+.unit-toggle{ padding:3px; gap:2px; border:none; border-radius:12px; background: var(--washi-dim); }
+.unit-btn{ border-radius:9px; padding:9px 14px; background:transparent; transition: background-color .2s ease, color .2s ease; }
+.unit-btn.active{ background: linear-gradient(160deg, var(--sakura) 0%, var(--sakura-deep) 100%); color:#fff; box-shadow: var(--shadow-press); }
+.ts-categories{ gap:18px; }
+.ts-category{ padding:18px; gap:14px; border-radius: var(--radius-lg); }
+.ts-category-head{ gap:12px; }
+
+/* Inputs: softer, consistent focus */
+.text-input{ border-color: transparent; background: var(--card); box-shadow: var(--shadow-press), var(--inset-hi); }
+.text-input:focus{ outline:none; box-shadow: 0 0 0 2px var(--sakura-deep); }
+
+/* ER Report spacing */
+.er-head{ margin-top:2px; }
+.er-pills{ padding:4px 2px 10px; }
+.er-cards{ gap:14px; }
+.er-card{ border-radius: var(--radius-lg); }
+.er-card-head{ padding:18px 20px; }
+.er-card-pad{ padding:2px 20px 20px; gap:14px; }
+.er-script-card{ margin-top:6px; padding:18px 20px 20px; border-radius: var(--radius-lg); gap:12px; }
+.er-bar{ margin-top:6px; }
+
+/* Cards and panels elsewhere: a touch more air */
+.cc-groups{ gap:24px; }
+.steps-list{ gap:12px; }
+.step-item, .branch-item, .subtimer-row, .arrest-clock{ border-radius: var(--radius); }
+@media (min-width:640px){ .app-main{ padding-top: 28px; } .brand-logo{ width:84px; height:84px; } }
