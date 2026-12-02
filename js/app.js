@@ -96,6 +96,7 @@ function dispatch(){
   if(state.step === 'drugRef') return renderDrugRef();
   if(state.step === 'toolSizing') return renderToolSizing();
   if(state.step === 'arrest') return renderArrest();
+  if(state.step === 'erReport') return renderERReport();
 }
 
 // Start a fresh patient run: clears any vitals/weight collected during a
@@ -114,34 +115,9 @@ function beginProtocolRun(protocolId){
   }
 }
 
-// Depth of each screen in the flow. Moving deeper animates as a push from
-// the right, moving shallower as a pop from the left, same depth as a fade.
-const STEP_DEPTH = {
-  home:0, demographic:1, browseAll:1, drugRef:1, toolSizing:1, arrest:1,
-  ccList:2, branch:3, protocol:4,
-};
-let lastRenderedStep = null;
-
 function render(){
-  const from = lastRenderedStep, to = state.step;
-  let nav = 'fade';
-  if(from && from !== to){
-    const delta = (STEP_DEPTH[to] || 0) - (STEP_DEPTH[from] || 0);
-    nav = delta > 0 ? 'forward' : (delta < 0 ? 'back' : 'fade');
-  }
-  lastRenderedStep = to;
-
-  document.getElementById('navBack').innerHTML = '';
   window.scrollTo(0,0);
   dispatch();
-  document.body.dataset.step = to;
-
-  // Restart the entrance animation for the freshly drawn screen.
-  app.dataset.nav = nav;
-  app.classList.remove('nav-anim');
-  void app.offsetWidth;
-  app.classList.add('nav-anim');
-
   pushHistory();
   refreshArrestFab();
 }
@@ -177,15 +153,10 @@ document.getElementById('brandHome').addEventListener('click', goHome);
 function addBackBtn(onClick){
   const backBtn = document.createElement('button');
   backBtn.className = 'back-btn';
-  backBtn.type = 'button';
-  backBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15,5 8,12 15,19"/></svg>';
+  backBtn.innerHTML = '←';
   backBtn.setAttribute('aria-label', 'Back');
   backBtn.addEventListener('click', onClick);
-  // Lives in the navigation bar so it stays reachable while a long
-  // protocol is scrolled.
-  const slot = document.getElementById('navBack');
-  slot.innerHTML = '';
-  slot.appendChild(backBtn);
+  app.prepend(backBtn);
 }
 
 // ---------- Home ----------
@@ -207,6 +178,9 @@ function renderHome(){
   });
   document.getElementById('runArrestBtn').addEventListener('click', () => {
     state.step = 'arrest'; render();
+  });
+  document.getElementById('erReportBtn').addEventListener('click', () => {
+    state.step = 'erReport'; render();
   });
   document.getElementById('metaNote').textContent =
     `${state.protocols.length} protocols · ${state.drugs.length} drug references loaded · works offline`;
@@ -374,7 +348,6 @@ function detectVitalNeeds(text){
 let activeWeightWidgets = [];
 let activeDoseDisplays = [];
 let activeStickyEls = [];
-let activeGcsWidgets = [];
 
 function kgToDisplayVal(kg, unit){
   if(kg == null || isNaN(kg)) return '';
@@ -384,7 +357,6 @@ function kgToDisplayVal(kg, unit){
 
 function refreshAfterVitalChange(){
   activeWeightWidgets.forEach(w => w.refresh());
-  activeGcsWidgets.forEach(w => w.refresh());
   activeDoseDisplays.forEach(d => {
     const dose = computeDose(d.text, state.vitals.weight);
     d.el.textContent = dose || '';
@@ -473,144 +445,54 @@ function createBpWidget(){
   return wrap;
 }
 
-// ---------- GCS calculator ----------
-// One component, three homes: inline in any step that calls for a GCS, at
-// the top of every stroke run, and standalone under Tools. It reads and
-// writes its three component scores through getParts/setParts, so the
-// run-bound copies share state.vitals and the Tools copy keeps its own.
-const GCS_GROUPS = [['e','Eye opening'], ['v','Verbal response'], ['m','Motor response']];
-
-function gcsTotal(parts){
-  return (parts && parts.e && parts.v && parts.m) ? parts.e + parts.v + parts.m : null;
-}
-
-function gcsPartsFromVitals(){
-  const v = state.vitals || {};
-  if(v.gcsParts) return v.gcsParts;
-  const m = v.gcs && String(v.gcs).match(/E(\d)\s*V(\d)\s*M(\d)/);
-  return m ? {e:+m[1], v:+m[2], m:+m[3]} : {e:null, v:null, m:null};
-}
-
-function setVitalsGcs(parts){
-  if(!state.vitals) state.vitals = {};
-  const total = gcsTotal(parts);
-  state.vitals.gcsParts = parts;
-  state.vitals.gcs = total ? `${total} (E${parts.e} V${parts.v} M${parts.m})` : null;
-  refreshAfterVitalChange();
-}
-
-function createGcsCalculator({getParts, setParts, collapsible = false, inline = false}){
+function createGcsWidget(){
   const wrap = document.createElement('div');
-  wrap.className = 'gcs-calc' + (collapsible ? ' is-collapsible' : ' is-open') + (inline ? ' is-inline' : '');
-  const headTag = collapsible ? 'button' : 'div';
+  wrap.className = 'inline-vital inline-gcs';
+  const boxText = state.vitals.gcs ? `GCS ${state.vitals.gcs}` : 'Tap to score GCS';
   wrap.innerHTML = `
-    <${headTag} class="gcs-calc-head"${collapsible ? ' type="button" aria-expanded="false"' : ''}>
-      <span class="gcs-calc-heading">
-        <span class="gcs-calc-title">Glasgow Coma Scale</span>
-        <span class="gcs-calc-parts">
-          <span class="gcs-part" data-part="e"></span>
-          <span class="gcs-part" data-part="v"></span>
-          <span class="gcs-part" data-part="m"></span>
-        </span>
-      </span>
-      <span class="gcs-readout" aria-live="polite"><span class="gcs-total">–</span><span class="gcs-of">/15</span></span>
-      ${collapsible ? '<span class="gcs-chevron" aria-hidden="true"></span>' : ''}
-    </${headTag}>
-    <div class="gcs-calc-body"><div class="gcs-calc-body-inner"><div class="gcs-calc-content">
-      ${GCS_GROUPS.map(([cat, title]) => `
-        <div class="gcs-group">
-          <p class="gcs-group-title">${title}</p>
-          <div class="gcs-options" data-cat="${cat}"></div>
-        </div>`).join('')}
-      <button type="button" class="ghost-btn gcs-clear">Clear score</button>
-    </div></div></div>`;
+    <button type="button" class="gcs-box inline-gcs-box"><span class="inline-gcs-box-text">${boxText}</span></button>
+    <div class="gcs-panel hidden inline-gcs-panel">
+      <div class="gcs-group"><p class="gcs-group-title">Eye Opening</p><div class="gcs-options inline-gcs-e"></div></div>
+      <div class="gcs-group"><p class="gcs-group-title">Verbal Response</p><div class="gcs-options inline-gcs-v"></div></div>
+      <div class="gcs-group"><p class="gcs-group-title">Motor Response</p><div class="gcs-options inline-gcs-m"></div></div>
+      <button type="button" class="ghost-btn inline-gcs-close">Close</button>
+    </div>`;
+  const box = wrap.querySelector('.inline-gcs-box');
+  const boxTextEl = wrap.querySelector('.inline-gcs-box-text');
+  const panel = wrap.querySelector('.inline-gcs-panel');
+  const sel = {e:null, v:null, m:null};
 
-  const head = wrap.querySelector('.gcs-calc-head');
-  const totalEl = wrap.querySelector('.gcs-total');
-  const clearBtn = wrap.querySelector('.gcs-clear');
-  let shownTotal;
-
-  function setOpen(open){
-    wrap.classList.toggle('is-open', open);
-    if(collapsible) head.setAttribute('aria-expanded', String(open));
-  }
-  if(collapsible) head.addEventListener('click', () => setOpen(!wrap.classList.contains('is-open')));
-
-  GCS_GROUPS.forEach(([cat]) => {
-    const container = wrap.querySelector(`.gcs-options[data-cat="${cat}"]`);
+  function buildOpts(container, cat){
     GCS_OPTIONS[cat].forEach(([val, label]) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'gcs-opt-btn';
-      btn.dataset.val = val;
-      btn.setAttribute('aria-pressed', 'false');
-      btn.innerHTML = `<span class="gcs-opt-score">${val}</span><span>${label}</span>`;
+      btn.textContent = `${val} – ${label}`;
       btn.addEventListener('click', () => {
-        const before = gcsTotal(getParts());
-        const parts = {...getParts(), [cat]: val};
-        setParts(parts);
-        refresh();
-        // Scoring the last group in a collapsible copy tucks it away again
-        // so the protocol steps come back into view.
-        if(collapsible && !before && gcsTotal(parts)) setTimeout(() => setOpen(false), 450);
+        sel[cat] = val;
+        container.querySelectorAll('.gcs-opt-btn').forEach(b => b.classList.remove('selected'));
+        btn.classList.add('selected');
+        checkComplete();
       });
       container.appendChild(btn);
     });
-  });
+  }
+  buildOpts(wrap.querySelector('.inline-gcs-e'), 'e');
+  buildOpts(wrap.querySelector('.inline-gcs-v'), 'v');
+  buildOpts(wrap.querySelector('.inline-gcs-m'), 'm');
 
-  clearBtn.addEventListener('click', () => {
-    setParts({e:null, v:null, m:null});
-    refresh();
-  });
-
-  function refresh(){
-    const parts = getParts();
-    GCS_GROUPS.forEach(([cat]) => {
-      wrap.querySelectorAll(`.gcs-options[data-cat="${cat}"] .gcs-opt-btn`).forEach(b => {
-        const on = Number(b.dataset.val) === parts[cat];
-        b.classList.toggle('selected', on);
-        b.setAttribute('aria-pressed', String(on));
-      });
-      const pill = wrap.querySelector(`.gcs-part[data-part="${cat}"]`);
-      pill.textContent = `${cat.toUpperCase()} ${parts[cat] || '–'}`;
-      pill.classList.toggle('is-set', !!parts[cat]);
-    });
-    const total = gcsTotal(parts);
-    wrap.classList.toggle('is-complete', !!total);
-    clearBtn.disabled = !(parts.e || parts.v || parts.m);
-    if(total !== shownTotal){
-      totalEl.textContent = total || '–';
-      if(shownTotal !== undefined){
-        totalEl.classList.remove('pop');
-        void totalEl.offsetWidth;
-        totalEl.classList.add('pop');
-      }
-      shownTotal = total;
+  function checkComplete(){
+    if(sel.e && sel.v && sel.m){
+      const total = sel.e + sel.v + sel.m;
+      state.vitals.gcs = `${total} (E${sel.e} V${sel.v} M${sel.m})`;
+      boxTextEl.textContent = `GCS ${state.vitals.gcs}`;
+      panel.classList.add('hidden');
+      refreshAfterVitalChange();
     }
   }
-
-  wrap.refresh = refresh;
-  refresh();
+  box.addEventListener('click', () => panel.classList.toggle('hidden'));
+  wrap.querySelector('.inline-gcs-close').addEventListener('click', () => panel.classList.add('hidden'));
   return wrap;
-}
-
-// GCS bound to the current patient run (shared with the vitals summary
-// and the run report).
-function createGcsWidget(opts = {}){
-  const w = createGcsCalculator({
-    getParts: gcsPartsFromVitals,
-    setParts: setVitalsGcs,
-    collapsible: true,
-    inline: opts.inline !== false,
-  });
-  activeGcsWidgets.push(w);
-  return w;
-}
-
-// "All stroke runs": any protocol whose id or title names stroke, in
-// every branch, adult or pediatric.
-function isStrokeProtocol(proto){
-  return /stroke/i.test(`${proto.id} ${proto.title}`);
 }
 
 function createVitalWidget(key){
@@ -676,7 +558,6 @@ function renderProtocolView(){
   activeWeightWidgets = [];
   activeDoseDisplays = [];
   activeStickyEls = [];
-  activeGcsWidgets = [];
 
   addBackBtn(() => {
     state.step = proto.branches.length > 1 ? 'branch' : 'ccList';
@@ -714,23 +595,12 @@ function renderProtocolView(){
     }
   }
 
-  if(isStrokeProtocol(proto)){
-    document.querySelector('.screen-protocol').insertBefore(
-      createGcsWidget({inline: false}), document.getElementById('stepsList'));
-  }
-
   const progress = document.createElement('div');
   progress.className = 'steps-progress';
-  progress.innerHTML = `<div class="steps-progress-track"><div class="steps-progress-fill"></div></div>
-    <div class="steps-progress-label"><strong></strong><span>Tap a circle as you complete it</span></div>`;
   document.querySelector('.screen-protocol').insertBefore(progress, document.getElementById('stepsList'));
-  const progressFill = progress.querySelector('.steps-progress-fill');
-  const progressCount = progress.querySelector('strong');
   let doneCount = 0;
   function updateProgress(){
-    const total = branch.steps.length;
-    progressCount.textContent = `${doneCount} of ${total} steps done`;
-    progressFill.style.width = `${total ? (doneCount / total) * 100 : 0}%`;
+    progress.textContent = `${doneCount} of ${branch.steps.length} steps done — tap a circle as you complete it`;
   }
   updateProgress();
 
@@ -784,7 +654,7 @@ function renderProtocolView(){
     if(step.drug_id && state.drugById[step.drug_id]){
       const drugBtn = document.createElement('button');
       drugBtn.className = 'step-drug-link';
-      drugBtn.textContent = `View ${state.drugById[step.drug_id].name} reference`;
+      drugBtn.textContent = `View ${state.drugById[step.drug_id].name} reference →`;
       drugBtn.addEventListener('click', () => showDrugModal(step.drug_id));
       body.appendChild(drugBtn);
     }
@@ -792,7 +662,7 @@ function renderProtocolView(){
       const target = protocolById(step.goto_protocol);
       const gotoBtn = document.createElement('button');
       gotoBtn.className = 'step-drug-link';
-      gotoBtn.textContent = target ? `Go to ${target.title}` : 'Referenced protocol not yet added';
+      gotoBtn.textContent = target ? `Jump to ${target.title} →` : 'Referenced protocol not yet added';
       gotoBtn.disabled = !target;
       gotoBtn.addEventListener('click', () => {
         if(!target) return;
@@ -833,6 +703,7 @@ function renderProtocolView(){
   reportBtn.type = 'button';
   reportBtn.className = 'ghost-btn';
   reportBtn.textContent = 'Download run report (.txt) for documentation';
+  reportBtn.style.alignSelf = 'flex-start';
   reportBtn.addEventListener('click', () => {
     downloadTextFile(buildProtocolReportText(proto, branch), `medpath-run-report-${dateStamp(new Date())}.txt`);
   });
@@ -888,37 +759,12 @@ function downloadTextFile(text, filename){
   URL.revokeObjectURL(url);
 }
 
-// ---------- Bottom sheets ----------
-// Shared by the drug reference and the arrest quick-pick lists: the sheet
-// rises from the bottom edge, and on close it slides back down before it
-// is removed. Returns the close function.
-function openSheet(card){
-  const backdrop = document.createElement('div');
-  backdrop.className = 'modal-backdrop';
-  backdrop.appendChild(card);
-  document.body.appendChild(backdrop);
-  let closed = false;
-  function onKey(e){ if(e.key === 'Escape') close(); }
-  function close(){
-    if(closed) return;
-    closed = true;
-    document.removeEventListener('keydown', onKey);
-    backdrop.classList.add('closing');
-    const remove = () => { if(backdrop.parentNode) backdrop.parentNode.removeChild(backdrop); };
-    backdrop.addEventListener('animationend', (e) => { if(e.target === backdrop) remove(); });
-    setTimeout(remove, 320); // fallback when animations are disabled
-  }
-  document.addEventListener('keydown', onKey);
-  backdrop.addEventListener('click', (e) => { if(e.target === backdrop) close(); });
-  const closeBtn = card.querySelector('.close-btn');
-  if(closeBtn) closeBtn.addEventListener('click', close);
-  return close;
-}
-
 // ---------- Drug modal ----------
 function showDrugModal(drugId){
   const d = state.drugById[drugId];
   if(!d) return;
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
   const card = document.createElement('div');
   card.className = 'drug-card';
   const section = (title, arr) => arr && arr.length ?
@@ -932,7 +778,7 @@ function showDrugModal(drugId){
       </div>`).join('');
   };
   card.innerHTML = `
-    <button type="button" class="close-btn" aria-label="Close">✕</button>
+    <button class="close-btn">✕</button>
     <h3>${d.name}</h3>
     <div class="cert">${(d.certification||[]).join(' · ')}${d.onset ? ' · Onset: '+d.onset : ''}${d.peak_effect ? ' · Peak: '+d.peak_effect : ''}${d.half_life ? ' · Half-life: '+d.half_life : ''}</div>
     ${doseBlock('Adult Dosing', d.adult_dosing)}
@@ -943,7 +789,11 @@ function showDrugModal(drugId){
     ${section('Medical Considerations', d.medical_considerations)}
     ${d.mechanism_of_action ? `<h4>Mechanism</h4><p style="font-size:0.88rem;">${d.mechanism_of_action}</p>` : ''}
   `;
-  openSheet(card);
+  backdrop.appendChild(card);
+  document.body.appendChild(backdrop);
+  const close = () => document.body.removeChild(backdrop);
+  card.querySelector('.close-btn').addEventListener('click', close);
+  backdrop.addEventListener('click', (e) => { if(e.target === backdrop) close(); });
 }
 
 // ---------- Browse all ----------
@@ -961,8 +811,7 @@ function renderBrowseAll(){
   });
   Object.keys(bySection).sort().forEach(sec => {
     const secDiv = document.createElement('div'); secDiv.className = 'browse-section';
-    secDiv.innerHTML = `<h3>${sec}</h3><div class="list-group"></div>`;
-    const group = secDiv.querySelector('.list-group');
+    secDiv.innerHTML = `<h3>${sec}</h3>`;
     bySection[sec].forEach(p => {
       const btn = document.createElement('button');
       btn.className = 'cc-item';
@@ -974,7 +823,7 @@ function renderBrowseAll(){
         beginProtocolRun(p.id);
         render();
       });
-      group.appendChild(btn);
+      secDiv.appendChild(btn);
     });
     app.appendChild(secDiv);
   });
@@ -989,21 +838,15 @@ function renderDrugRef(){
   app.appendChild(h);
 
   const input = document.createElement('input');
-  input.className = 'text-input search-input'; input.placeholder = 'Search medications…';
-  input.type = 'text'; input.autocomplete = 'off';
-  input.style.margin = '14px 0';
+  input.className = 'text-input'; input.placeholder = 'Search medications…';
   app.appendChild(input);
 
   const list = document.createElement('div'); list.className = 'cc-results';
   app.appendChild(list);
-  const empty = document.createElement('p'); empty.className = 'cc-empty hidden';
-  empty.textContent = 'No medications match that search.';
-  app.appendChild(empty);
 
   function renderList(q){
     list.innerHTML = '';
     const items = state.drugs.filter(d => d.name.toLowerCase().includes(q.toLowerCase()));
-    empty.classList.toggle('hidden', items.length > 0);
     items.forEach(d => {
       const btn = document.createElement('button');
       btn.className = 'cc-item';
@@ -1016,7 +859,7 @@ function renderDrugRef(){
   renderList('');
 }
 
-// ---------- Tools (equipment sizing + GCS calculator) ----------
+// ---------- Tool Sizing ----------
 // Weight-based equipment quick reference, grouped by category. IO sizing
 // reuses the exact same logic as the Run An Arrest equipment panel below.
 // Pediatric defibrillation and synchronized cardioversion energies are
@@ -1096,38 +939,12 @@ const TOOL_SIZING_CATEGORIES = [
 
 let toolSizingKg = null;
 let toolSizingUnit = 'lb';
-// Tools remembers which tool was open and the standalone GCS score while
-// the app stays open; neither is tied to a patient run.
-let toolsActive = 'sizing';
-let toolsGcsParts = {e:null, v:null, m:null};
 
 function renderToolSizing(){
   const tpl = document.getElementById('tpl-tool-sizing').content.cloneNode(true);
   app.innerHTML = '';
   app.appendChild(tpl);
   addBackBtn(goHome);
-
-  const segBtns = [...document.querySelectorAll('#toolsSeg .seg-btn')];
-  const panes = {
-    sizing: document.getElementById('toolPaneSizing'),
-    gcs: document.getElementById('toolPaneGcs'),
-  };
-  function showTool(key){
-    toolsActive = key;
-    segBtns.forEach(b => {
-      const on = b.dataset.tool === key;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-selected', String(on));
-    });
-    Object.keys(panes).forEach(k => panes[k].classList.toggle('hidden', k !== key));
-  }
-  segBtns.forEach(b => b.addEventListener('click', () => showTool(b.dataset.tool)));
-  showTool(toolsActive);
-
-  document.getElementById('toolsGcsMount').appendChild(createGcsCalculator({
-    getParts: () => toolsGcsParts,
-    setParts: (parts) => { toolsGcsParts = parts; },
-  }));
 
   const input = document.getElementById('tsWeightInput');
   const unitBtns = [...document.querySelectorAll('#tsUnitToggle .unit-btn')];
@@ -1163,14 +980,11 @@ function renderToolSizing(){
     });
   }
 
-  unitBtns.forEach(b => {
-    b.classList.toggle('active', b.dataset.unit === toolSizingUnit);
-    b.addEventListener('click', () => {
-      toolSizingUnit = b.dataset.unit;
-      unitBtns.forEach(x => x.classList.toggle('active', x === b));
-      input.value = toolSizingKg == null ? '' : kgToDisplayVal(toolSizingKg, toolSizingUnit);
-    });
-  });
+  unitBtns.forEach(b => b.addEventListener('click', () => {
+    toolSizingUnit = b.dataset.unit;
+    unitBtns.forEach(x => x.classList.toggle('active', x === b));
+    input.value = toolSizingKg == null ? '' : kgToDisplayVal(toolSizingKg, toolSizingUnit);
+  }));
 
   input.addEventListener('input', () => {
     const val = parseFloat(input.value);
@@ -1443,27 +1257,32 @@ function openEventModal(kind){
   }[kind];
   if(!cfg) return;
 
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
   const card = document.createElement('div');
   card.className = 'drug-card';
-  let close = () => {};
-  card.innerHTML = `<button type="button" class="close-btn" aria-label="Close">✕</button><h3>${cfg.title}</h3><div class="quick-modal-list"></div>
+  card.innerHTML = `<button class="close-btn">✕</button><h3>${cfg.title}</h3><div class="quick-modal-list"></div>
     <div style="margin-top:14px; display:flex; gap:8px;">
       <input type="text" class="text-input" id="quickDetailInput" placeholder="Custom / additional detail…">
-      <button type="button" class="ghost-btn" id="quickLogBtn" style="white-space:nowrap;align-self:center;">Log</button>
+      <button type="button" class="ghost-btn" id="quickLogBtn" style="white-space:nowrap;">Log</button>
     </div>`;
   const list = card.querySelector('.quick-modal-list');
   cfg.options.forEach(opt => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'quick-pick-btn';
-    b.innerHTML = opt.sub ? `${opt.label}<br><span style="font-size:0.86rem;color:var(--sumi-soft);">${opt.sub}</span>` : opt.label;
+    b.innerHTML = opt.sub ? `${opt.label}<br><span style="font-size:0.74rem;color:var(--sumi-soft);">${opt.sub}</span>` : opt.label;
     b.addEventListener('click', () => {
       cfg.onPick(opt.label);
-      close();
+      document.body.removeChild(backdrop);
       redrawArrestLog();
     });
     list.appendChild(b);
   });
-  close = openSheet(card);
+  backdrop.appendChild(card);
+  document.body.appendChild(backdrop);
+  const close = () => { if(document.body.contains(backdrop)) document.body.removeChild(backdrop); };
+  card.querySelector('.close-btn').addEventListener('click', close);
+  backdrop.addEventListener('click', (e) => { if(e.target === backdrop) close(); });
   card.querySelector('#quickLogBtn').addEventListener('click', () => {
     const v = card.querySelector('#quickDetailInput').value.trim();
     if(!v) return;
@@ -1800,5 +1619,353 @@ function renderArrestProtocolLinks(containerId){
 if('serviceWorker' in navigator){
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('sw.js').catch(console.error);
+  });
+}
+
+// ---------- ER Report ----------
+// Builds a radio/phone report for the receiving ER from dropdown fields.
+// Format is a generic composite of common EMS report structures (unit/ETA,
+// age/sex/chief complaint, mental status, vitals, history, treatment, plus
+// MIST-style mechanism for trauma). Local hospital or online med control may
+// want a different order -- the script box is editable for that reason.
+const ER_TYPES = [
+  ['medical','Medical'],
+  ['mvc','Trauma - vehicle crash / pedestrian / motorcycle'],
+  ['trauma','Trauma - fall / penetrating / other'],
+  ['stemi','STEMI alert'],
+  ['stroke','Stroke alert'],
+  ['arrest','Cardiac arrest / ROSC'],
+  ['sepsis','Sepsis alert']
+];
+const ER_TYPE_PHRASE = {
+  medical:'medical patient', mvc:'trauma patient, motor vehicle crash', trauma:'trauma patient',
+  stemi:'STEMI alert', stroke:'stroke alert', arrest:'cardiac arrest patient', sepsis:'possible sepsis patient'
+};
+const sel = (...a) => a.map(x => [x,x]);
+const ER_SECTIONS = [
+  { key:'unit', title:'Unit, Hospital & ETA', types:null, fields:[
+    {id:'hospital', label:'Receiving hospital', kind:'text', placeholder:'e.g. St. Vincent'},
+    {id:'unit', label:'Your unit / crew', kind:'text', placeholder:'e.g. Medic 5, paramedic'},
+    {id:'eta', label:'ETA', kind:'select', options:[['less than 2 minutes','Under 2 min'],['2 minutes','2 min'],['3 minutes','3 min'],['4 minutes','4 min'],['5 minutes','5 min'],['6 minutes','6 min'],['7 minutes','7 min'],['8 minutes','8 min'],['10 minutes','10 min'],['12 minutes','12 min'],['15 minutes','15 min'],['20 minutes','20 min'],['25 minutes','25 min'],['30 minutes','30 min'],['over 30 minutes','Over 30 min']]},
+    {id:'priority', label:'Patient condition', kind:'select', options:[['stable','Stable'],['urgent','Urgent'],['critical and unstable','Critical / unstable']]}
+  ]},
+  { key:'patient', title:'Patient', types:null, fields:[
+    {id:'age', label:'Age', kind:'number', placeholder:'e.g. 54'},
+    {id:'ageUnit', label:'Age unit', kind:'select', options:sel('years','months','weeks','days'), def:'years'},
+    {id:'sex', label:'Sex', kind:'select', options:[['male','Male'],['female','Female']]},
+    {id:'weight', label:'Weight (kg, optional - peds)', kind:'number', placeholder:'kg'},
+    {id:'cc', label:'Chief complaint', kind:'text', placeholder:'e.g. chest pain x 2 hours'}
+  ]},
+  { key:'crash', title:'Crash Details (MIST - Mechanism)', types:['mvc'], fields:[
+    {id:'vehicle', label:'Patient was in / on', kind:'select', options:sel('Car','SUV / truck','Van','Semi / commercial vehicle','Bus','Motorcycle','Bicycle','ATV / UTV','Pedestrian struck')},
+    {id:'speed', label:'Estimated speed at impact', kind:'select', options:[['unknown speed','Unknown'],['stationary / parked','Stationary'],['under 15 mph','Under 15 mph'],['15 to 25 mph','15-25 mph'],['25 to 35 mph','25-35 mph'],['35 to 45 mph','35-45 mph'],['45 to 55 mph','45-55 mph'],['55 to 65 mph','55-65 mph'],['65 to 75 mph','65-75 mph'],['over 75 mph','Over 75 mph']]},
+    {id:'impact', label:'Where the vehicle was hit', kind:'select', options:[['frontal','Front / head-on'],['rear-end','Rear'],['driver-side','Driver side (T-bone)'],['passenger-side','Passenger side (T-bone)'],['rollover','Rollover'],['multiple impacts','Multiple impacts'],['side-swipe','Side-swipe'],['unknown point of','Unknown']]},
+    {id:'seat', label:'Patient seat position', kind:'select', options:[['driver','Driver'],['front passenger','Front passenger'],['rear driver-side passenger','Rear - driver side'],['rear passenger-side passenger','Rear - passenger side'],['rear center passenger','Rear - center'],['motorcycle rider','Motorcycle rider'],['bicyclist','Bicyclist'],['pedestrian','Pedestrian']]},
+    {id:'restraint', label:'Seatbelt / helmet', kind:'select', options:[['seatbelt worn, lap and shoulder','Belted - lap & shoulder'],['lap belt only','Lap belt only'],['NO seatbelt','Unrestrained'],['in a child safety seat','Child safety seat'],['helmet worn','Helmet worn'],['NO helmet','No helmet'],['restraint use unknown','Unknown']]},
+    {id:'airbags', label:'Airbags', kind:'select', options:[['front airbags deployed','Front deployed'],['side or curtain airbags deployed','Side / curtain deployed'],['front and side airbags deployed','Front + side deployed'],['airbags NOT deployed','Not deployed'],['vehicle has no airbags','Vehicle has none'],['airbag status unknown','Unknown']]},
+    {id:'intrusion', label:'Vehicle intrusion', kind:'select', options:[['no','None'],['under 12 inches','Under 12 in'],['12 inches or more at the patient\'s seat','12+ in at patient\'s seat'],['18 inches or more elsewhere in the vehicle','18+ in elsewhere'],['unknown','Unknown']]},
+    {id:'damage', label:'Steering wheel / windshield', kind:'select', options:[['steering wheel deformed','Steering wheel deformed'],['windshield starred','Windshield starred'],['steering wheel deformed and windshield starred','Both'],['none noted','None']]},
+    {id:'ejected', label:'Ejection', kind:'select', options:[['not ejected','Not ejected'],['partially ejected','Partial'],['completely ejected','Complete']]},
+    {id:'extricated', label:'Extrication', kind:'select', options:[['no extrication needed','None'],['extrication under 20 minutes','Under 20 min'],['extrication over 20 minutes','Over 20 min']]},
+    {id:'fatality', label:'Fatality in same vehicle', kind:'select', options:[['yes, another occupant is deceased','Yes'],['no','No']]},
+    {id:'scene', label:'Patient at scene', kind:'select', options:[['found ambulatory','Ambulatory on scene'],['found in vehicle, unable to self-extricate','Entrapped / in vehicle'],['found down on the roadway','Found down outside vehicle']]},
+    {id:'locScene', label:'Loss of consciousness', kind:'select', options:[['no loss of consciousness','None'],['brief loss of consciousness','Brief'],['prolonged loss of consciousness','Prolonged'],['loss of consciousness unknown','Unknown']]},
+    {id:'numPts', label:'Number of patients in crash', kind:'select', options:sel('1','2','3','4','5','6 or more')}
+  ]},
+  { key:'mech', title:'Mechanism (MIST - Mechanism)', types:['trauma'], fields:[
+    {id:'mechanism', label:'Mechanism of injury', kind:'select', options:[['ground-level fall','Fall - ground level'],['fall under 10 feet','Fall - under 10 ft'],['fall of 10 to 20 feet','Fall - 10-20 ft'],['fall over 20 feet','Fall - over 20 ft'],['gunshot wound','Gunshot wound'],['stab wound','Stab wound'],['assault','Assault'],['burn','Burn'],['crush injury','Crush injury'],['sports injury','Sports injury'],['other mechanism','Other']]},
+    {id:'mechDetail', label:'Details (height, # wounds, weapon, time)', kind:'text', placeholder:'e.g. fell from ladder, struck head'},
+    {id:'locScene', label:'Loss of consciousness', kind:'select', options:[['no loss of consciousness','None'],['brief loss of consciousness','Brief'],['prolonged loss of consciousness','Prolonged'],['loss of consciousness unknown','Unknown']]}
+  ]},
+  { key:'inj', title:'Injuries (MIST - Injuries)', types:['mvc','trauma'], fields:[
+    {id:'injuries', label:'Injured areas', kind:'multi', options:sel('Head','Face','Neck','Chest','Abdomen','Pelvis','Back / spine','Upper extremity','Lower extremity','Open fracture','Amputation','Burns','Penetrating wound')},
+    {id:'injDetail', label:'Injury details', kind:'text', placeholder:'e.g. deformed L femur, seatbelt sign'},
+    {id:'bleeding', label:'Bleeding', kind:'select', options:[['no significant bleeding','None'],['bleeding controlled','Controlled'],['uncontrolled bleeding','Uncontrolled']]},
+    {id:'spine', label:'Spinal motion restriction', kind:'select', options:[['spinal motion restriction applied','Applied'],['spinal motion restriction not indicated','Not indicated']]}
+  ]},
+  { key:'mental', title:'Mental Status', types:null, fields:[
+    {id:'loc', label:'Level of consciousness', kind:'select', options:[['alert and oriented times four','A&O x4'],['alert and oriented times three','A&O x3'],['alert and oriented times two','A&O x2'],['alert and oriented times one','A&O x1'],['alert but confused','Alert, confused'],['responsive to voice only','Voice only'],['responsive to pain only','Pain only'],['unresponsive','Unresponsive']]},
+    {id:'gcs', label:'GCS', kind:'select', options:sel('15','14','13','12','11','10','9','8','7','6','5','4','3')},
+    {id:'pupils', label:'Pupils', kind:'select', options:[['pupils equal and reactive','PERRL'],['pupils unequal','Unequal'],['pupils fixed and dilated','Fixed / dilated'],['pupils pinpoint','Pinpoint'],['pupils sluggish','Sluggish']]}
+  ]},
+  { key:'vitals', title:'Vitals', types:null, fields:[
+    {id:'bp', label:'Blood pressure', kind:'text', placeholder:'120/80'},
+    {id:'hr', label:'Heart rate', kind:'number', placeholder:'bpm'},
+    {id:'rr', label:'Respiratory rate', kind:'number', placeholder:'/min'},
+    {id:'spo2', label:'SpO2 (%)', kind:'number', placeholder:'%'},
+    {id:'o2', label:'Oxygen / airway', kind:'select', options:[['on room air','Room air'],['on nasal cannula','Nasal cannula'],['on a non-rebreather','Non-rebreather'],['on CPAP','CPAP'],['assisted with BVM','BVM'],['with a supraglottic airway','Supraglottic airway'],['intubated','Intubated']]},
+    {id:'etco2', label:'EtCO2', kind:'number', placeholder:'mmHg'},
+    {id:'glucose', label:'Blood glucose', kind:'number', placeholder:'mg/dL'},
+    {id:'temp', label:'Temperature (F)', kind:'number', placeholder:'F'},
+    {id:'pain', label:'Pain (0-10)', kind:'select', options:sel('0','1','2','3','4','5','6','7','8','9','10')},
+    {id:'rhythm', label:'Cardiac rhythm', kind:'select', options:[['normal sinus rhythm','Normal sinus'],['sinus tachycardia','Sinus tach'],['sinus bradycardia','Sinus brady'],['atrial fibrillation','A-fib'],['atrial flutter','A-flutter'],['SVT','SVT'],['ventricular tachycardia','V-tach'],['ventricular fibrillation','V-fib'],['PEA','PEA'],['asystole','Asystole'],['paced rhythm','Paced'],['see 12-lead','See 12-lead']]}
+  ]},
+  { key:'stemi', title:'STEMI Details', types:['stemi'], fields:[
+    {id:'onset', label:'Symptom onset', kind:'text', placeholder:'e.g. 45 minutes ago'},
+    {id:'stemiLoc', label:'12-lead findings', kind:'select', options:[['anterior STEMI','Anterior'],['inferior STEMI','Inferior'],['lateral STEMI','Lateral'],['posterior STEMI','Posterior'],['septal STEMI','Septal'],['inferior STEMI with possible right ventricular involvement','Inferior + possible RV'],['non-diagnostic 12-lead','Non-diagnostic']]},
+    {id:'ecgNote', label:'Leads / details', kind:'text', placeholder:'e.g. ST elevation II, III, aVF'},
+    {id:'asa', label:'Aspirin', kind:'select', options:[['aspirin given','Given'],['aspirin not given, allergy','Not given - allergy'],['aspirin not given, patient already took a dose','Not given - already took'],['aspirin not given','Not given']]},
+    {id:'ntg', label:'Nitroglycerin', kind:'select', options:[['nitroglycerin given','Given'],['nitroglycerin held for low blood pressure','Held - low BP'],['nitroglycerin held, possible right ventricular involvement','Held - possible RV'],['nitroglycerin not given','Not given']]},
+    {id:'cath', label:'Cath lab', kind:'select', options:[['requesting cath lab activation','Request activation'],['cath lab activation not requested','Not requested']]},
+    {id:'ecgSent', label:'12-lead transmitted', kind:'select', options:[['12-lead transmitted','Yes'],['12-lead not transmitted','No'],['unable to transmit 12-lead','Unable']]}
+  ]},
+  { key:'stroke', title:'Stroke Details', types:['stroke'], fields:[
+    {id:'lkw', label:'Last known well', kind:'text', placeholder:'e.g. 14:30 today'},
+    {id:'strokeScreen', label:'Stroke screen', kind:'select', options:[['BE-FAST positive','BE-FAST positive'],['Cincinnati stroke scale positive','Cincinnati positive'],['stroke screen negative','Screen negative']]},
+    {id:'deficits', label:'Deficits', kind:'multi', options:sel('Facial droop','Left arm drift','Right arm drift','Left leg weakness','Right leg weakness','Slurred speech','Aphasia','Vision change','Balance / ataxia','Gaze deviation','Severe headache')},
+    {id:'strokeNote', label:'Other details', kind:'text', placeholder:'e.g. witnessed onset, seizure activity'}
+  ]},
+  { key:'arrest', title:'Cardiac Arrest Details', types:['arrest'], fields:[
+    {id:'witness', label:'Arrest witnessed', kind:'select', options:[['witnessed by bystander','By bystander'],['witnessed by EMS','By EMS'],['unwitnessed','Unwitnessed']]},
+    {id:'byCpr', label:'Bystander CPR', kind:'select', options:[['bystander CPR performed','Yes'],['no bystander CPR','No'],['bystander CPR unknown','Unknown']]},
+    {id:'initRhythm', label:'Initial rhythm', kind:'select', options:[['VF or pulseless VT','VF / pVT'],['PEA','PEA'],['asystole','Asystole'],['unknown','Unknown']]},
+    {id:'downtime', label:'Estimated downtime', kind:'text', placeholder:'e.g. 12 minutes to ROSC'},
+    {id:'shocks', label:'Shocks delivered', kind:'select', options:sel('0','1','2','3','4','5','6 or more')},
+    {id:'epi', label:'Epinephrine doses', kind:'select', options:sel('0','1','2','3','4 or more')},
+    {id:'arrAirway', label:'Airway', kind:'select', options:[['BVM only','BVM only'],['supraglottic airway in place','Supraglottic'],['intubated','Intubated']]},
+    {id:'rosc', label:'Status', kind:'select', options:[['ROSC achieved','ROSC achieved'],['ROSC achieved, then re-arrested','ROSC then re-arrested'],['no ROSC, CPR ongoing','No ROSC - CPR ongoing']]},
+    {id:'roscTime', label:'Time of ROSC', kind:'text', placeholder:'e.g. 15:42'}
+  ]},
+  { key:'sepsis', title:'Sepsis Details', types:['sepsis'], fields:[
+    {id:'source', label:'Suspected source', kind:'select', options:[['respiratory or pneumonia','Respiratory'],['urinary','Urinary'],['abdominal','Abdominal'],['skin or wound','Skin / wound'],['unknown source','Unknown']]},
+    {id:'sepFind', label:'Screening findings', kind:'multi', options:sel('Fever','Hypothermia','Heart rate over 90','Respiratory rate over 20','Systolic BP under 100','Altered mental status','Hypotension not fluid responsive')},
+    {id:'sepNote', label:'Other details', kind:'text', placeholder:'e.g. recent surgery, immunocompromised'}
+  ]},
+  { key:'history', title:'History', types:null, fields:[
+    {id:'allergies', label:'Allergies', kind:'text', placeholder:'NKDA or list'},
+    {id:'meds', label:'Medications', kind:'text', placeholder:'pertinent meds'},
+    {id:'pmh', label:'Past medical history', kind:'text', placeholder:'pertinent history'},
+    {id:'thinners', label:'Blood thinners', kind:'select', options:[['on blood thinners','Yes - anticoagulant'],['on antiplatelet only','Antiplatelet only'],['not on blood thinners','No']]},
+    {id:'lastOral', label:'Last oral intake', kind:'text', placeholder:'optional'}
+  ]},
+  { key:'tx', title:'Treatment & Response', types:null, fields:[
+    {id:'tx', label:'Treatments given', kind:'multi', options:sel('Oxygen','IV access','IO access','Cardiac monitor','12-lead ECG','Aspirin','Nitroglycerin','Albuterol / DuoNeb','Epinephrine','Naloxone','Dextrose / glucagon','Fluid bolus','Pain medication','Antiemetic','Sedation','Spinal motion restriction','Bleeding control / tourniquet','Pelvic binder','Needle decompression','Splinting','CPAP','Advanced airway','Defibrillation / cardioversion','Pacing')},
+    {id:'txOther', label:'Other treatments / details', kind:'text', placeholder:'e.g. 1 L NS running'},
+    {id:'response', label:'Response to treatment', kind:'select', options:[['improved','Improved'],['no change','No change'],['worsened','Worsened'],['not applicable','N/A']]},
+    {id:'notes', label:'Anything else for the ER', kind:'text', placeholder:'requests, scene info, family on board...'}
+  ]}
+];
+
+const erState = { type:'medical', f:{}, scriptShown:false };
+try{ const p = JSON.parse(localStorage.getItem('medpath_er_prefs') || '{}'); if(p.hospital) erState.f.hospital = p.hospital; if(p.unit) erState.f.unit = p.unit; }catch(e){}
+function erSave(){ try{ localStorage.setItem('medpath_er_prefs', JSON.stringify({hospital: erState.f.hospital||'', unit: erState.f.unit||''})); }catch(e){} }
+function erVal(id){ const v = erState.f[id]; return Array.isArray(v) ? v : (v == null ? '' : String(v).trim()); }
+function erListJoin(arr){
+  if(arr.length <= 1) return arr.join('');
+  if(arr.length === 2) return arr.join(' and ');
+  return arr.slice(0,-1).join(', ') + ', and ' + arr[arr.length-1];
+}
+function erLc(s){ return (s && !/^[A-Z]{2}/.test(s)) ? s.charAt(0).toLowerCase() + s.slice(1) : s; }
+function erCap(s){ return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+function erSectionVisible(sec){ return !sec.types || sec.types.includes(erState.type); }
+
+function erBuildScript(){
+  const v = erVal, t = erState.type, out = [];
+  out.push(`${v('hospital') || 'Receiving hospital'}, this is ${v('unit') || 'EMS unit'}.`);
+
+  const age = v('age') ? `${v('age')}-${(v('ageUnit') || 'years').replace(/s$/,'')}-old` : '';
+  const who = [age, v('sex')].filter(Boolean).join(' ');
+  const pri = v('priority') ? `${v('priority')} ` : '';
+  out.push(`We are en route with a ${who ? who + ', ' : ''}${pri}${ER_TYPE_PHRASE[t]}${v('eta') ? ', ETA ' + v('eta') : ''}.`);
+  if(v('weight')) out.push(`Estimated weight ${v('weight')} kilograms.`);
+  if(v('cc')) out.push(`Chief complaint: ${v('cc')}.`);
+
+  if(t === 'mvc'){
+    const mech = [v('vehicle'), v('impact') && `${v('impact')} impact`, v('speed') && (/^(unknown|stationary)/.test(v('speed')) ? v('speed') : `estimated ${v('speed')}`)].filter(Boolean);
+    out.push(`Mechanism: ${mech.length ? mech.join(', ') : 'vehicle crash'}.` + (v('seat') ? ` Patient was the ${v('seat')}.` : ''));
+    const bits = [v('restraint'), v('airbags'), v('intrusion') && `intrusion: ${v('intrusion')}`, v('damage'), v('ejected'),
+      v('extricated'), v('fatality') && `fatality in same vehicle: ${v('fatality')}`, v('scene'), v('locScene')].filter(Boolean);
+    if(bits.length) out.push(bits.map(erCap).join('. ') + '.');
+    if(v('numPts')) out.push(`${v('numPts')} patient(s) from this crash.`);
+  }
+  if(t === 'trauma'){
+    const bits = [v('mechanism') && `Mechanism: ${v('mechanism')}`, v('mechDetail'), erCap(v('locScene'))].filter(Boolean);
+    if(bits.length) out.push(bits.join('. ') + '.');
+  }
+  if(t === 'mvc' || t === 'trauma'){
+    const inj = erVal('injuries');
+    const bits = [inj.length && `Injuries: ${erListJoin(inj.map(erLc))}`, v('injDetail'), erCap(v('bleeding')), erCap(v('spine'))].filter(Boolean);
+    if(bits.length) out.push(bits.join('. ') + '.');
+  }
+  if(t === 'stemi'){
+    const bits = [v('onset') && `Onset ${v('onset')}`, v('stemiLoc') && `12-lead shows ${v('stemiLoc')}`, v('ecgNote'), v('ecgSent'), v('asa'), v('ntg'), v('cath')].filter(Boolean);
+    if(bits.length) out.push(bits.map(erCap).join('. ') + '.');
+  }
+  if(t === 'stroke'){
+    const d = erVal('deficits');
+    const bits = [v('lkw') && `Last known well ${v('lkw')}`, v('strokeScreen'), d.length && `Deficits: ${erListJoin(d.map(erLc))}`, v('strokeNote')].filter(Boolean);
+    if(bits.length) out.push(bits.map(erCap).join('. ') + '.');
+  }
+  if(t === 'arrest'){
+    const bits = [v('witness') && `Arrest ${v('witness')}`, v('byCpr'), v('initRhythm') && `initial rhythm ${v('initRhythm')}`,
+      v('downtime') && `downtime ${v('downtime')}`, v('shocks') && `${v('shocks')} shock(s) delivered`, v('epi') && `${v('epi')} epinephrine dose(s)`,
+      v('arrAirway') && `airway: ${v('arrAirway')}`, v('rosc'), v('roscTime') && `time of ROSC ${v('roscTime')}`].filter(Boolean);
+    if(bits.length) out.push(bits.map(erCap).join('. ') + '.');
+  }
+  if(t === 'sepsis'){
+    const f = erVal('sepFind');
+    const bits = [v('source') && `Suspected source: ${v('source')}`, f.length && `Findings: ${erListJoin(f.map(erLc))}`, v('sepNote')].filter(Boolean);
+    if(bits.length) out.push(bits.join('. ') + '.');
+  }
+
+  const mental = [v('loc') && `Patient is ${v('loc')}`, v('gcs') && `GCS ${v('gcs')}`, v('pupils')].filter(Boolean);
+  if(mental.length) out.push(mental.join(', ') + '.');
+
+  const vit = [];
+  if(v('bp')) vit.push(`blood pressure ${v('bp')}`);
+  if(v('hr')) vit.push(`heart rate ${v('hr')}`);
+  if(v('rr')) vit.push(`respirations ${v('rr')}`);
+  if(v('spo2')) vit.push(`SpO2 ${v('spo2')} percent${v('o2') ? ' ' + v('o2') : ''}`);
+  else if(v('o2')) vit.push(v('o2'));
+  if(v('etco2')) vit.push(`EtCO2 ${v('etco2')}`);
+  if(v('glucose')) vit.push(`glucose ${v('glucose')}`);
+  if(v('temp')) vit.push(`temperature ${v('temp')}`);
+  if(v('pain')) vit.push(`pain ${v('pain')} out of 10`);
+  if(vit.length) out.push(`Vitals: ${vit.join(', ')}.`);
+  if(v('rhythm')) out.push(`Rhythm: ${v('rhythm')}.`);
+
+  const hx = [v('allergies') && `Allergies: ${v('allergies')}`, v('meds') && `Medications: ${v('meds')}`,
+    v('pmh') && `History: ${v('pmh')}`, erCap(v('thinners')), v('lastOral') && `Last oral intake ${v('lastOral')}`].filter(Boolean);
+  if(hx.length) out.push(hx.join('. ') + '.');
+
+  const tx = erVal('tx');
+  const txBits = [];
+  if(tx.length) txBits.push(erListJoin(tx.map(erLc)));
+  if(v('txOther')) txBits.push(v('txOther'));
+  if(txBits.length) out.push(`Treatment so far: ${txBits.join(', ')}.`);
+  if(v('response')) out.push(`Response to treatment: ${v('response')}.`);
+  if(v('notes')) out.push(`${v('notes').replace(/[.!]+$/,'')}.`);
+
+  out.push('Any questions or orders for us?');
+  return out.join(' ');
+}
+
+function renderERReport(){
+  app.innerHTML = '';
+  addBackBtn(goHome);
+
+  const h = document.createElement('h2'); h.className = 'step-title'; h.textContent = 'ER Report';
+  app.appendChild(h);
+  const sub = document.createElement('p'); sub.className = 'protocol-context';
+  sub.textContent = 'Open each section, fill in what you have, then tap Generate Script. Blank fields are skipped. Follow your local hospital / online med control format if it differs.';
+  app.appendChild(sub);
+
+  const typeCard = document.createElement('div'); typeCard.className = 'er-type-card';
+  const typeLabel = document.createElement('label'); typeLabel.className = 'er-label'; typeLabel.textContent = 'Report type';
+  const typeSel = document.createElement('select'); typeSel.className = 'er-select';
+  ER_TYPES.forEach(([k,l]) => { const o = document.createElement('option'); o.value = k; o.textContent = l; typeSel.appendChild(o); });
+  typeSel.value = erState.type;
+  typeSel.addEventListener('change', () => { erState.type = typeSel.value; buildSections(); refreshScript(); });
+  typeCard.appendChild(typeLabel); typeCard.appendChild(typeSel);
+  app.appendChild(typeCard);
+
+  const secWrap = document.createElement('div'); secWrap.className = 'er-sections';
+  app.appendChild(secWrap);
+
+  const actions = document.createElement('div'); actions.className = 'er-actions';
+  const genBtn = document.createElement('button'); genBtn.className = 'big-cta small-cta'; genBtn.type = 'button';
+  genBtn.innerHTML = '<span class="cta-label">Generate Script</span>';
+  const clearBtn = document.createElement('button'); clearBtn.className = 'ghost-btn'; clearBtn.type = 'button'; clearBtn.textContent = 'Clear form';
+  actions.appendChild(genBtn); actions.appendChild(clearBtn);
+  app.appendChild(actions);
+
+  const scriptCard = document.createElement('div'); scriptCard.className = 'er-script-card hidden';
+  const scriptLabel = document.createElement('p'); scriptLabel.className = 'record-label'; scriptLabel.textContent = 'Radio / phone script (editable)';
+  const scriptBox = document.createElement('textarea'); scriptBox.className = 'er-script'; scriptBox.rows = 10;
+  const copyBtn = document.createElement('button'); copyBtn.className = 'ghost-btn'; copyBtn.type = 'button'; copyBtn.textContent = 'Copy Script';
+  scriptCard.appendChild(scriptLabel); scriptCard.appendChild(scriptBox); scriptCard.appendChild(copyBtn);
+  app.appendChild(scriptCard);
+
+  function refreshScript(){
+    if(!erState.scriptShown) return;
+    scriptBox.value = erBuildScript();
+  }
+  function filledCount(sec){
+    return sec.fields.filter(fl => { const x = erVal(fl.id); return Array.isArray(x) ? x.length : !!x; }).length;
+  }
+
+  function buildSections(){
+    secWrap.innerHTML = '';
+    ER_SECTIONS.filter(erSectionVisible).forEach(sec => {
+      const det = document.createElement('details'); det.className = 'er-section';
+      const sum = document.createElement('summary');
+      const title = document.createElement('span'); title.textContent = sec.title;
+      const badge = document.createElement('span'); badge.className = 'er-badge';
+      sum.appendChild(title); sum.appendChild(badge);
+      det.appendChild(sum);
+      const body = document.createElement('div'); body.className = 'er-body';
+      const updateBadge = () => { const n = filledCount(sec); badge.textContent = n ? `${n}/${sec.fields.length}` : ''; badge.classList.toggle('on', n > 0); };
+
+      sec.fields.forEach(fl => {
+        if(erState.f[fl.id] === undefined && fl.def) erState.f[fl.id] = fl.def;
+        const wrap = document.createElement('div'); wrap.className = 'er-field' + (fl.kind === 'multi' ? ' er-field-wide' : '');
+        const lab = document.createElement('label'); lab.className = 'er-label'; lab.textContent = fl.label;
+        wrap.appendChild(lab);
+        if(fl.kind === 'select'){
+          const s = document.createElement('select'); s.className = 'er-select';
+          const blank = document.createElement('option'); blank.value = ''; blank.textContent = 'Select...'; s.appendChild(blank);
+          fl.options.forEach(([val,text]) => { const o = document.createElement('option'); o.value = val; o.textContent = text; s.appendChild(o); });
+          s.value = erVal(fl.id);
+          s.addEventListener('change', () => { erState.f[fl.id] = s.value; updateBadge(); refreshScript(); });
+          wrap.appendChild(s);
+        } else if(fl.kind === 'multi'){
+          const chips = document.createElement('div'); chips.className = 'er-chips';
+          const cur = new Set(erVal(fl.id));
+          fl.options.forEach(([val,text]) => {
+            const c = document.createElement('button'); c.type = 'button'; c.className = 'er-chip' + (cur.has(val) ? ' on' : ''); c.textContent = text;
+            c.addEventListener('click', () => {
+              if(cur.has(val)) cur.delete(val); else cur.add(val);
+              c.classList.toggle('on', cur.has(val));
+              erState.f[fl.id] = fl.options.map(o => o[0]).filter(x => cur.has(x));
+              updateBadge(); refreshScript();
+            });
+            chips.appendChild(c);
+          });
+          wrap.appendChild(chips);
+        } else {
+          const inp = document.createElement('input'); inp.className = 'text-input er-input';
+          inp.type = fl.kind === 'number' ? 'number' : 'text';
+          if(fl.kind === 'number'){ inp.step = 'any'; inp.inputMode = 'decimal'; }
+          inp.placeholder = fl.placeholder || '';
+          inp.value = erVal(fl.id);
+          inp.addEventListener('input', () => {
+            erState.f[fl.id] = inp.value;
+            if(fl.id === 'hospital' || fl.id === 'unit') erSave();
+            updateBadge(); refreshScript();
+          });
+          wrap.appendChild(inp);
+        }
+        body.appendChild(wrap);
+      });
+      det.appendChild(body);
+      updateBadge();
+      secWrap.appendChild(det);
+    });
+  }
+  buildSections();
+
+  genBtn.addEventListener('click', () => {
+    erState.scriptShown = true;
+    scriptBox.value = erBuildScript();
+    scriptCard.classList.remove('hidden');
+    scriptCard.scrollIntoView({behavior:'smooth', block:'start'});
+  });
+  clearBtn.addEventListener('click', () => {
+    const keep = {hospital: erState.f.hospital, unit: erState.f.unit};
+    erState.f = Object.assign({}, keep);
+    erState.scriptShown = false;
+    scriptCard.classList.add('hidden');
+    buildSections();
+  });
+  copyBtn.addEventListener('click', () => {
+    scriptBox.focus(); scriptBox.select(); scriptBox.setSelectionRange(0, 999999);
+    let ok = false;
+    try{ ok = document.execCommand('copy'); }catch(e){}
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(scriptBox.value).then(() => { copyBtn.textContent = 'Copied'; }).catch(() => { copyBtn.textContent = ok ? 'Copied' : 'Select and copy manually'; });
+    } else {
+      copyBtn.textContent = ok ? 'Copied' : 'Select and copy manually';
+    }
+    setTimeout(() => { copyBtn.textContent = 'Copy Script'; }, 2000);
   });
 }
