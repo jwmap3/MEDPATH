@@ -1604,7 +1604,10 @@ function renderArrestProtocolLinks(containerId){
   try{
     await loadData();
     loadArrestState();
-    state.step = (arrestState.active || arrestState.ended) ? 'arrest' : 'home';
+    // Only resume straight into the arrest screen while an operation is still
+    // running. A finished operation's summary stays reachable via Run An Arrest,
+    // but the app always starts on the Home screen.
+    state.step = arrestState.active && !arrestState.ended ? 'arrest' : 'home';
     render();
     document.getElementById('connStatus').classList.toggle('offline', !navigator.onLine);
     window.addEventListener('online', () => document.getElementById('connStatus').classList.remove('offline'));
