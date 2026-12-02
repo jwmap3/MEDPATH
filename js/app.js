@@ -1843,132 +1843,204 @@ function erBuildScript(){
   return out.join(' ');
 }
 
+// Cleaner layout: the detailed ER_SECTIONS are merged into a few cards, and
+// rarely-needed fields sit behind a "More" toggle so the screen stays short.
+const ER_GROUPS = [
+  { title:'Basics', keys:['unit','patient'], open:true },
+  { title:'Mechanism & injuries', keys:['crash','mech','inj'] },
+  { title:'STEMI details', keys:['stemi'] },
+  { title:'Stroke details', keys:['stroke'] },
+  { title:'Cardiac arrest details', keys:['arrest'] },
+  { title:'Sepsis details', keys:['sepsis'] },
+  { title:'Mental status & vitals', keys:['mental','vitals'] },
+  { title:'History & treatment', keys:['history','tx'] }
+];
+// Fields tucked behind "More" (still included in the script when filled in).
+const ER_MORE = new Set(['weight','numPts','damage','fatality','scene','locScene','etco2','temp','pain','pupils','lastOral','ecgSent','strokeNote','sepNote','roscTime','byCpr','epi','shocks']);
+const ER_SKIP = new Set(['ageUnit']); // rendered inline with age
+const ER_CHEVRON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+
 function renderERReport(){
   app.innerHTML = '';
   addBackBtn(goHome);
 
+  const head = document.createElement('div'); head.className = 'er-head';
   const h = document.createElement('h2'); h.className = 'step-title'; h.textContent = 'ER Report';
-  app.appendChild(h);
-  const sub = document.createElement('p'); sub.className = 'protocol-context';
-  sub.textContent = 'Open each section, fill in what you have, then tap Generate Script. Blank fields are skipped. Follow your local hospital / online med control format if it differs.';
-  app.appendChild(sub);
+  const clearBtn = document.createElement('button'); clearBtn.type = 'button'; clearBtn.className = 'er-clear'; clearBtn.textContent = 'Clear';
+  head.appendChild(h); head.appendChild(clearBtn);
+  app.appendChild(head);
 
-  const typeCard = document.createElement('div'); typeCard.className = 'er-type-card';
-  const typeLabel = document.createElement('label'); typeLabel.className = 'er-label'; typeLabel.textContent = 'Report type';
-  const typeSel = document.createElement('select'); typeSel.className = 'er-select';
-  ER_TYPES.forEach(([k,l]) => { const o = document.createElement('option'); o.value = k; o.textContent = l; typeSel.appendChild(o); });
-  typeSel.value = erState.type;
-  typeSel.addEventListener('change', () => { erState.type = typeSel.value; buildSections(); refreshScript(); });
-  typeCard.appendChild(typeLabel); typeCard.appendChild(typeSel);
-  app.appendChild(typeCard);
+  const pills = document.createElement('div'); pills.className = 'er-pills'; pills.setAttribute('role','tablist');
+  const SHORT = {medical:'Medical', mvc:'Vehicle crash', trauma:'Other trauma', stemi:'STEMI', stroke:'Stroke', arrest:'Arrest / ROSC', sepsis:'Sepsis'};
+  ER_TYPES.forEach(([k]) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'er-pill' + (k === erState.type ? ' on' : '');
+    b.textContent = SHORT[k]; b.dataset.type = k;
+    b.addEventListener('click', () => {
+      erState.type = k;
+      pills.querySelectorAll('.er-pill').forEach(p => p.classList.toggle('on', p.dataset.type === k));
+      buildCards(); refreshScript();
+    });
+    pills.appendChild(b);
+  });
+  app.appendChild(pills);
 
-  const secWrap = document.createElement('div'); secWrap.className = 'er-sections';
-  app.appendChild(secWrap);
-
-  const actions = document.createElement('div'); actions.className = 'er-actions';
-  const genBtn = document.createElement('button'); genBtn.className = 'big-cta small-cta'; genBtn.type = 'button';
-  genBtn.innerHTML = '<span class="cta-label">Generate Script</span>';
-  const clearBtn = document.createElement('button'); clearBtn.className = 'ghost-btn'; clearBtn.type = 'button'; clearBtn.textContent = 'Clear form';
-  actions.appendChild(genBtn); actions.appendChild(clearBtn);
-  app.appendChild(actions);
+  const cardsWrap = document.createElement('div'); cardsWrap.className = 'er-cards';
+  app.appendChild(cardsWrap);
 
   const scriptCard = document.createElement('div'); scriptCard.className = 'er-script-card hidden';
-  const scriptLabel = document.createElement('p'); scriptLabel.className = 'record-label'; scriptLabel.textContent = 'Radio / phone script (editable)';
-  const scriptBox = document.createElement('textarea'); scriptBox.className = 'er-script'; scriptBox.rows = 10;
-  const copyBtn = document.createElement('button'); copyBtn.className = 'ghost-btn'; copyBtn.type = 'button'; copyBtn.textContent = 'Copy Script';
+  const scriptLabel = document.createElement('p'); scriptLabel.className = 'er-label'; scriptLabel.textContent = 'Script';
+  const scriptBox = document.createElement('textarea'); scriptBox.className = 'er-script'; scriptBox.rows = 9;
+  const copyBtn = document.createElement('button'); copyBtn.type = 'button'; copyBtn.className = 'er-copy'; copyBtn.textContent = 'Copy script';
   scriptCard.appendChild(scriptLabel); scriptCard.appendChild(scriptBox); scriptCard.appendChild(copyBtn);
   app.appendChild(scriptCard);
 
-  function refreshScript(){
-    if(!erState.scriptShown) return;
-    scriptBox.value = erBuildScript();
-  }
-  function filledCount(sec){
-    return sec.fields.filter(fl => { const x = erVal(fl.id); return Array.isArray(x) ? x.length : !!x; }).length;
-  }
+  const bar = document.createElement('div'); bar.className = 'er-bar';
+  const genBtn = document.createElement('button'); genBtn.type = 'button'; genBtn.className = 'er-generate'; genBtn.textContent = 'Generate script';
+  bar.appendChild(genBtn);
+  app.appendChild(bar);
 
-  function buildSections(){
-    secWrap.innerHTML = '';
-    ER_SECTIONS.filter(erSectionVisible).forEach(sec => {
-      const det = document.createElement('details'); det.className = 'er-section';
-      const sum = document.createElement('summary');
-      const title = document.createElement('span'); title.textContent = sec.title;
-      const badge = document.createElement('span'); badge.className = 'er-badge';
-      sum.appendChild(title); sum.appendChild(badge);
-      det.appendChild(sum);
-      const body = document.createElement('div'); body.className = 'er-body';
-      const updateBadge = () => { const n = filledCount(sec); badge.textContent = n ? `${n}/${sec.fields.length}` : ''; badge.classList.toggle('on', n > 0); };
+  function refreshScript(){ if(erState.scriptShown) scriptBox.value = erBuildScript(); }
+  const isFilled = fl => { const x = erVal(fl.id); return Array.isArray(x) ? x.length > 0 : !!x; };
 
-      sec.fields.forEach(fl => {
-        if(erState.f[fl.id] === undefined && fl.def) erState.f[fl.id] = fl.def;
-        const wrap = document.createElement('div'); wrap.className = 'er-field' + (fl.kind === 'multi' ? ' er-field-wide' : '');
-        const lab = document.createElement('label'); lab.className = 'er-label'; lab.textContent = fl.label;
-        wrap.appendChild(lab);
-        if(fl.kind === 'select'){
-          const s = document.createElement('select'); s.className = 'er-select';
-          const blank = document.createElement('option'); blank.value = ''; blank.textContent = 'Select...'; s.appendChild(blank);
-          fl.options.forEach(([val,text]) => { const o = document.createElement('option'); o.value = val; o.textContent = text; s.appendChild(o); });
-          s.value = erVal(fl.id);
-          s.addEventListener('change', () => { erState.f[fl.id] = s.value; updateBadge(); refreshScript(); });
-          wrap.appendChild(s);
-        } else if(fl.kind === 'multi'){
-          const chips = document.createElement('div'); chips.className = 'er-chips';
-          const cur = new Set(erVal(fl.id));
-          fl.options.forEach(([val,text]) => {
-            const c = document.createElement('button'); c.type = 'button'; c.className = 'er-chip' + (cur.has(val) ? ' on' : ''); c.textContent = text;
-            c.addEventListener('click', () => {
-              if(cur.has(val)) cur.delete(val); else cur.add(val);
-              c.classList.toggle('on', cur.has(val));
-              erState.f[fl.id] = fl.options.map(o => o[0]).filter(x => cur.has(x));
-              updateBadge(); refreshScript();
-            });
-            chips.appendChild(c);
-          });
-          wrap.appendChild(chips);
-        } else {
-          const inp = document.createElement('input'); inp.className = 'text-input er-input';
-          inp.type = fl.kind === 'number' ? 'number' : 'text';
-          if(fl.kind === 'number'){ inp.step = 'any'; inp.inputMode = 'decimal'; }
-          inp.placeholder = fl.placeholder || '';
-          inp.value = erVal(fl.id);
-          inp.addEventListener('input', () => {
-            erState.f[fl.id] = inp.value;
-            if(fl.id === 'hospital' || fl.id === 'unit') erSave();
-            updateBadge(); refreshScript();
-          });
-          wrap.appendChild(inp);
-        }
-        body.appendChild(wrap);
+  function buildField(fl, onChange){
+    const wrap = document.createElement('div');
+    wrap.className = 'er-field' + (fl.kind === 'multi' ? ' er-field-wide' : '');
+    const lab = document.createElement('label'); lab.className = 'er-label'; lab.textContent = fl.label;
+    wrap.appendChild(lab);
+    if(erState.f[fl.id] === undefined && fl.def) erState.f[fl.id] = fl.def;
+
+    if(fl.kind === 'select'){
+      const s = document.createElement('select'); s.className = 'er-select';
+      const blank = document.createElement('option'); blank.value = ''; blank.textContent = '—'; s.appendChild(blank);
+      fl.options.forEach(([val,text]) => { const o = document.createElement('option'); o.value = val; o.textContent = text; s.appendChild(o); });
+      s.value = erVal(fl.id);
+      s.addEventListener('change', () => { erState.f[fl.id] = s.value; onChange(); });
+      wrap.appendChild(s);
+    } else if(fl.kind === 'multi'){
+      const chips = document.createElement('div'); chips.className = 'er-chips';
+      const cur = new Set(erVal(fl.id));
+      fl.options.forEach(([val,text]) => {
+        const c = document.createElement('button'); c.type = 'button'; c.className = 'er-chip' + (cur.has(val) ? ' on' : ''); c.textContent = text;
+        c.addEventListener('click', () => {
+          if(cur.has(val)) cur.delete(val); else cur.add(val);
+          c.classList.toggle('on', cur.has(val));
+          erState.f[fl.id] = fl.options.map(o => o[0]).filter(x => cur.has(x));
+          onChange();
+        });
+        chips.appendChild(c);
       });
-      det.appendChild(body);
-      updateBadge();
-      secWrap.appendChild(det);
+      wrap.appendChild(chips);
+    } else {
+      const mk = () => {
+        const inp = document.createElement('input'); inp.className = 'er-input';
+        inp.type = fl.kind === 'number' ? 'number' : 'text';
+        if(fl.kind === 'number'){ inp.step = 'any'; inp.inputMode = 'decimal'; }
+        inp.placeholder = fl.placeholder || '';
+        inp.value = erVal(fl.id);
+        inp.addEventListener('input', () => {
+          erState.f[fl.id] = inp.value;
+          if(fl.id === 'hospital' || fl.id === 'unit') erSave();
+          onChange();
+        });
+        return inp;
+      };
+      if(fl.id === 'age'){
+        // age + unit sit together as one control
+        const row = document.createElement('div'); row.className = 'er-inline';
+        row.appendChild(mk());
+        const u = document.createElement('select'); u.className = 'er-select er-unit';
+        ['years','months','weeks','days'].forEach(x => { const o = document.createElement('option'); o.value = x; o.textContent = x; u.appendChild(o); });
+        u.value = erVal('ageUnit') || 'years';
+        u.addEventListener('change', () => { erState.f.ageUnit = u.value; onChange(); });
+        row.appendChild(u);
+        wrap.appendChild(row);
+      } else {
+        wrap.appendChild(mk());
+      }
+    }
+    return wrap;
+  }
+
+  function buildCards(){
+    cardsWrap.innerHTML = '';
+    ER_GROUPS.forEach(g => {
+      const secs = ER_SECTIONS.filter(s => g.keys.includes(s.key) && erSectionVisible(s));
+      if(!secs.length) return;
+      const fields = [];
+      secs.forEach(s => s.fields.forEach(f => { if(!ER_SKIP.has(f.id) && !fields.some(x => x.id === f.id)) fields.push(f); }));
+      const core = fields.filter(f => !ER_MORE.has(f.id));
+      const more = fields.filter(f => ER_MORE.has(f.id));
+
+      const card = document.createElement('section'); card.className = 'er-card' + (g.open ? ' open' : '');
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'er-card-head'; btn.setAttribute('aria-expanded', g.open ? 'true' : 'false');
+      const title = document.createElement('span'); title.className = 'er-card-title'; title.textContent = g.title;
+      const count = document.createElement('span'); count.className = 'er-count';
+      const chev = document.createElement('span'); chev.className = 'er-chev'; chev.innerHTML = ER_CHEVRON;
+      btn.appendChild(title); btn.appendChild(count); btn.appendChild(chev);
+      btn.addEventListener('click', () => {
+        const open = card.classList.toggle('open');
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+      card.appendChild(btn);
+
+      const body = document.createElement('div'); body.className = 'er-card-body';
+      const inner = document.createElement('div'); inner.className = 'er-card-inner';
+      const pad = document.createElement('div'); pad.className = 'er-card-pad';
+      const updateCount = () => {
+        const n = fields.filter(isFilled).length;
+        count.textContent = n ? String(n) : '';
+        count.classList.toggle('on', n > 0);
+      };
+      const onChange = () => { updateCount(); refreshScript(); };
+
+      const grid = document.createElement('div'); grid.className = 'er-grid';
+      core.forEach(f => grid.appendChild(buildField(f, onChange)));
+      pad.appendChild(grid);
+
+      if(more.length){
+        const moreWrap = document.createElement('div'); moreWrap.className = 'er-more';
+        const moreInner = document.createElement('div'); moreInner.className = 'er-more-inner';
+        const moreGrid = document.createElement('div'); moreGrid.className = 'er-grid er-grid-more';
+        more.forEach(f => moreGrid.appendChild(buildField(f, onChange)));
+        moreInner.appendChild(moreGrid); moreWrap.appendChild(moreInner);
+        const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'er-more-btn';
+        const startOpen = more.some(isFilled);
+        const label = open => `${open ? 'Fewer' : 'More'} fields (${more.length})`;
+        toggle.textContent = label(startOpen);
+        if(startOpen) moreWrap.classList.add('open');
+        toggle.addEventListener('click', () => {
+          const o = moreWrap.classList.toggle('open');
+          toggle.textContent = label(o);
+        });
+        pad.appendChild(toggle); pad.appendChild(moreWrap);
+      }
+      inner.appendChild(pad); body.appendChild(inner); card.appendChild(body);
+      updateCount();
+      cardsWrap.appendChild(card);
     });
   }
-  buildSections();
+  buildCards();
 
   genBtn.addEventListener('click', () => {
     erState.scriptShown = true;
     scriptBox.value = erBuildScript();
     scriptCard.classList.remove('hidden');
-    scriptCard.scrollIntoView({behavior:'smooth', block:'start'});
+    scriptCard.scrollIntoView({behavior:'smooth', block:'center'});
   });
   clearBtn.addEventListener('click', () => {
     const keep = {hospital: erState.f.hospital, unit: erState.f.unit};
     erState.f = Object.assign({}, keep);
     erState.scriptShown = false;
     scriptCard.classList.add('hidden');
-    buildSections();
+    buildCards();
   });
   copyBtn.addEventListener('click', () => {
     scriptBox.focus(); scriptBox.select(); scriptBox.setSelectionRange(0, 999999);
     let ok = false;
     try{ ok = document.execCommand('copy'); }catch(e){}
+    const done = () => { copyBtn.textContent = 'Copied'; copyBtn.classList.add('done'); setTimeout(() => { copyBtn.textContent = 'Copy script'; copyBtn.classList.remove('done'); }, 1800); };
     if(navigator.clipboard && navigator.clipboard.writeText){
-      navigator.clipboard.writeText(scriptBox.value).then(() => { copyBtn.textContent = 'Copied'; }).catch(() => { copyBtn.textContent = ok ? 'Copied' : 'Select and copy manually'; });
-    } else {
-      copyBtn.textContent = ok ? 'Copied' : 'Select and copy manually';
-    }
-    setTimeout(() => { copyBtn.textContent = 'Copy Script'; }, 2000);
+      navigator.clipboard.writeText(scriptBox.value).then(done).catch(() => { if(ok) done(); else copyBtn.textContent = 'Select and copy manually'; });
+    } else if(ok){ done(); } else { copyBtn.textContent = 'Select and copy manually'; }
   });
 }
